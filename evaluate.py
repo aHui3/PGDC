@@ -9,7 +9,8 @@ import cv2
 import numpy as np
 import torch
 
-from pgdc.inference import Predictor, WEIGHTS, prepare
+from pgdc.checkpoint import DETECTOR, TEXT_ENCODER
+from pgdc.inference import Predictor, prepare
 from pgdc.metrics import metrics
 
 
@@ -33,10 +34,8 @@ def save(path, rows):
         writer.writerows(rows)
 
 
-def evaluate(predictor, args, split):
+def evaluate(predictor, args, split, classes):
     data = json.loads((args.fscd / f"instances_{split}.json").read_text())
-    classes = dict(line.split(maxsplit=1) for line in (args.fsc / "ImageClasses_FSC147.txt").read_text().splitlines()
-                   if line.strip())
     images = args.fsc / "images_384_VarV2"
     if not images.is_dir():
         images = args.fsc / "images" / split
@@ -91,7 +90,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fsc", required=True, type=Path, help="FSC-147 root")
     parser.add_argument("--fscd", required=True, type=Path, help="Directory containing instances_{split}.json")
-    parser.add_argument("--weights", type=Path, default=WEIGHTS)
+    parser.add_argument("--weights", type=Path, default=DETECTOR, help="PGDC detector checkpoint (.pt)")
+    parser.add_argument("--text-weights", type=Path, default=TEXT_ENCODER, help="Apple mobileclip_blt.pt")
     parser.add_argument("--split", choices=("val", "test", "both"), default="both")
     parser.add_argument("--modes", nargs="+", choices=("text", "twopass", "exemplar"), default=["twopass"])
     parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
@@ -101,10 +101,14 @@ def main():
     args = parser.parse_args()
     cv2.setNumThreads(1)
     args.output.mkdir(parents=True, exist_ok=True)
-    predictor = Predictor(args.device, args.weights)
+    predictor = Predictor(args.device, args.weights, args.text_weights)
+    labels = (args.fsc / "ImageClasses_FSC147.txt").read_text().splitlines()
+    classes = dict(line.strip().split(maxsplit=1) for line in labels if line.strip())
+    # Encode all 147 categories in a single batch in order of first appearance.
+    predictor.queries(list(dict.fromkeys(classes.values())))
     summary = []
     for split in (("val", "test") if args.split == "both" else [args.split]):
-        summary.extend(evaluate(predictor, args, split))
+        summary.extend(evaluate(predictor, args, split, classes))
         save(args.output / "summary.csv", summary)
 
 

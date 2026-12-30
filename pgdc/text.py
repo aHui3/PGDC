@@ -2,7 +2,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from safetensors.torch import load_file
 
 
 class EncoderBlock(nn.Module):
@@ -35,9 +34,23 @@ class TextEncoder(nn.Module):
         self.transformer = nn.ModuleList(EncoderBlock() for _ in range(12))
         self.final_layer_norm = nn.LayerNorm(512)
         self.projection_layer = nn.Parameter(torch.empty(512, 512))
+        # Apple distributes both towers in one checkpoint. Use only the text tower.
+        source = torch.load(weights, map_location="cpu", weights_only=True)
+        blocks = {
+            "pre_norm_mha.0": "ln1", "pre_norm_mha.1.qkv_proj": "qkv",
+            "pre_norm_mha.1.out_proj": "proj", "pre_norm_ffn.0": "ln2",
+            "pre_norm_ffn.1": "fc1", "pre_norm_ffn.4": "fc2",
+        }
         state = {}
-        for i in range(3):
-            state.update(load_file(str(weights / f"text-{i}.safetensors")))
+        for key, value in source.items():
+            if not key.startswith("text_encoder."):
+                continue
+            key = key[len("text_encoder."):]
+            if key.startswith("positional_embedding."):
+                key, value = "position", value.reshape(1, 77, 512)
+            for original, local in blocks.items():
+                key = key.replace(original, local)
+            state[key] = value
         self.load_state_dict(state)
         self.eval()
 
@@ -53,16 +66,13 @@ class TextEncoder(nn.Module):
 
 
 class Queries:
-    """Use the exact FSC-147 vectors when available, encoding new phrases on demand."""
-    def __init__(self, weights):
-        self.weights = weights
-        self.bank = load_file(str(weights / "fsc147.safetensors"))
-        self.encoder = None
+    """Encode each distinct phrase once per run, including the FSC-147 vocabulary."""
+    def __init__(self, weights, device):
+        self.encoder = TextEncoder(weights).to(device)
+        self.bank = {}
 
     def __call__(self, phrases):
-        missing = sorted(set(phrases).difference(self.bank))
+        missing = list(dict.fromkeys(q for q in phrases if q not in self.bank))
         if missing:
-            if self.encoder is None:
-                self.encoder = TextEncoder(self.weights)
             self.bank.update(zip(missing, self.encoder(missing)))
         return torch.stack([self.bank[q] for q in phrases]).unsqueeze(1)

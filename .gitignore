@@ -7,3 +7,6 @@ outputs/
 /weights/
 /licenses/
 /reference.csv
+
+*.pt
+/datasets/

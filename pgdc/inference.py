@@ -1,18 +1,15 @@
 """Preprocessing and the original PGDC text, automatic and exemplar paths."""
 import math
 from dataclasses import dataclass
-from pathlib import Path
 
 import cv2
 import numpy as np
 import torch
 from torchvision.ops import nms
 
+from .checkpoint import DETECTOR, TEXT_ENCODER
 from .network import PGDC
 from .text import Queries
-
-
-WEIGHTS = Path(__file__).resolve().parents[1] / "weights"
 
 
 @dataclass
@@ -78,16 +75,16 @@ def union_mask(boxes, shape):
 
 
 class Predictor:
-    def __init__(self, device="cpu", weights=WEIGHTS):
+    def __init__(self, device="cpu", weights=DETECTOR, text_weights=TEXT_ENCODER):
         self.device = torch.device(device)
-        self.model = PGDC(Path(weights)).to(self.device)
-        self.queries = Queries(Path(weights))
+        self.model = PGDC(weights).to(self.device)
+        self.queries = Queries(text_weights, self.device)
 
     @torch.inference_mode()
     def predict(self, pixels, phrases, modes=("twopass",), exemplars=None, conf=.30):
         """One query per image. Boxes and exemplars share the padded input coordinates."""
         images = pixels.to(self.device).float() / 255
-        text = self.queries(phrases).to(self.device)
+        text = self.queries(phrases)
         result = {}
         if "text" in modes or "twopass" in modes:
             raw = self.model(images, text)

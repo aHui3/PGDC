@@ -2,7 +2,8 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from safetensors.torch import load_file
+
+from .checkpoint import load_detector
 
 
 class Conv(nn.Module):
@@ -230,9 +231,7 @@ class PGDC(nn.Module):
         self.pyramid = Pyramid()
         self.head = Head()
         self.prompt_fusion = CPFM()
-        state = load_file(str(weights / "pyramid.safetensors"))
-        state.update(load_file(str(weights / "head.safetensors")))
-        self.load_state_dict(state)
+        self.load_state_dict(load_detector(weights))
         self.eval()
 
     @torch.inference_mode()
